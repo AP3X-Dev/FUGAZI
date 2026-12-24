@@ -143,7 +143,9 @@ export async function runAndReport(opts: RunOptions): Promise<number> {
   // metrics so the JSON serializer can surface `metrics.filesByLang` and
   // `metrics.parseErrors`. Other reporters ignore the patch (no behaviour
   // change for human / sarif / compact / markdown).
+  const { unmatchedEntrypoints } = result.metrics;
   reporter.updateMeta({
+    unmatchedEntrypoints,
     filesByLang: {
       ts: result.metrics.filesByLang.ts,
       py: result.metrics.filesByLang.py,
@@ -163,6 +165,13 @@ export async function runAndReport(opts: RunOptions): Promise<number> {
     if (!payload.endsWith('\n')) opts.stdout.write('\n');
   } else {
     opts.stdout.write(payload);
+  }
+
+  // A broken config, so said under --quiet too.
+  if (unmatchedEntrypoints.length > 0) {
+    opts.stderr.write(
+      `fugazi: these "entrypoints" in .fugazirc.json match no file: ${unmatchedEntrypoints.join(', ')}\n`,
+    );
   }
 
   // Zero-config hint: when no entry points could be resolved, the reachability

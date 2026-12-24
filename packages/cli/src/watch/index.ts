@@ -285,6 +285,7 @@ async function runAndRender(opts: RunAndRenderOptions): Promise<void> {
   // reporter output. Mirror the run-helpers wiring exactly so the watch +
   // one-shot paths produce byte-identical JSON for the same project.
   reporter.updateMeta({
+    unmatchedEntrypoints: result.metrics.unmatchedEntrypoints,
     filesByLang: {
       ts: result.metrics.filesByLang.ts,
       py: result.metrics.filesByLang.py,

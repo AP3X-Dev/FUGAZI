@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
-import { isAbsolute, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   type FileComplexity,
@@ -103,6 +103,7 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
   const projectRoot = toPosix(options.projectRoot);
 
   let graph: Graph;
+  let htmlPages: readonly string[] = [];
   let filesScanned: number;
   let complexityMap: ReadonlyMap<FileId, FileComplexity> = new Map();
   let complexityByPath: ReadonlyMap<string, FileComplexity> = new Map();
@@ -133,7 +134,8 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
     // Phase 1: discover.
     emitter.emit({ kind: 'discover.start' });
     checkAborted(signal, 'discover');
-    const discovered = await discoverFiles(projectRoot, options.config.exclude);
+    const { sources: discovered, pages } = await discoverFiles(projectRoot, options.config.exclude);
+    htmlPages = pages;
     emitter.emit({ kind: 'discover.done', fileCount: discovered.length });
     checkAborted(signal, 'discover');
 
@@ -202,11 +204,12 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
     fileNodesByPath,
     options.config,
   );
-  const entryPoints = resolveEntryPoints(
+  const { entryPoints, unmatched } = resolveEntryPoints(
     options.config,
     projectRoot,
     activePlugins,
     fileNodesByPath,
+    await readPageScripts(htmlPages, projectRoot),
   );
   const ruleCtx: RuleContext = {
     graph,
@@ -288,6 +291,7 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
     elapsedMs,
     cacheHitRate: 0,
     entryPointsResolved: entryPoints.length,
+    unmatchedEntrypoints: Object.freeze(unmatched),
     // Phase 4e T361: per-language file count and parse-error summary.
     // `Object.freeze` mirrors the rest of the metrics shape — every nested
     // object handed to the caller is deeply readonly.
@@ -418,25 +422,22 @@ const SKIPPED_DIRS = new Set([
 async function discoverFiles(
   projectRoot: string,
   excludePatterns: readonly string[] | undefined,
-): Promise<readonly string[]> {
+): Promise<{ readonly sources: readonly string[]; readonly pages: readonly string[] }> {
   const out: string[] = [];
   await walkDir(projectRoot, out);
-  let result = out.map(toPosix).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (excludePatterns !== undefined && excludePatterns.length > 0) {
-    const rootPosix = toPosix(projectRoot);
-    const rootPrefix = rootPosix.endsWith('/') ? rootPosix : `${rootPosix}/`;
-    const globs = excludePatterns.filter(isGlobLike);
-    if (globs.length > 0) {
-      result = result.filter((path) => {
-        const rel = path.startsWith(rootPrefix) ? path.slice(rootPrefix.length) : path;
-        for (const pattern of globs) {
-          if (matchesGlob(pattern, rel)) return false;
-        }
-        return true;
-      });
-    }
-  }
-  return result;
+  const rootPrefix = `${toPosix(projectRoot).replace(/\/$/, '')}/`;
+  const globs = (excludePatterns ?? []).filter(isGlobLike);
+  const kept = out
+    .map(toPosix)
+    .filter((path) => {
+      const rel = path.startsWith(rootPrefix) ? path.slice(rootPrefix.length) : path;
+      return !globs.some((pattern) => matchesGlob(pattern, rel));
+    })
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    sources: kept.filter((path) => !path.endsWith('.html')),
+    pages: kept.filter((path) => path.endsWith('.html')),
+  };
 }
 
 async function walkDir(dir: string, out: string[]): Promise<void> {
@@ -456,11 +457,39 @@ async function walkDir(dir: string, out: string[]): Promise<void> {
       const dot = entry.name.lastIndexOf('.');
       if (dot === -1) continue;
       const ext = entry.name.slice(dot);
-      if (RECOGNIZED_EXTENSIONS.includes(ext)) {
+      if (ext === '.html' || RECOGNIZED_EXTENSIONS.includes(ext)) {
         out.push(full);
       }
     }
   }
+}
+
+/**
+ * The files that HTML pages load: `<script src>`, and what an inline module
+ * imports. Nothing in the source graph points at them, so they are entry
+ * points. A leading `/` is tried from the page's directory and from the root.
+ */
+async function readPageScripts(
+  pages: readonly string[],
+  projectRoot: string,
+): Promise<readonly string[]> {
+  const out: string[] = [];
+  for (const page of pages) {
+    const html = await readFile(page, 'utf8').catch(() => '');
+    for (const [, attributes = '', body = ''] of html.matchAll(
+      /<script\b([^>]*)>([\s\S]*?)<\/script/gi,
+    )) {
+      const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1];
+      const imported = [...body.matchAll(/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g)];
+      for (const ref of [src, ...imported.map((match) => match[1])]) {
+        if (ref === undefined || /^[a-z][a-z\d+.-]*:|^\/\//i.test(ref)) continue;
+        const path = ref.replace(/[?#].*$/, '');
+        out.push(toPosix(join(dirname(page), path)));
+        if (path.startsWith('/')) out.push(toPosix(join(projectRoot, path)));
+      }
+    }
+  }
+  return out;
 }
 
 function toPosix(p: string): string {
@@ -720,23 +749,23 @@ function buildFileNodeIndex(graph: Graph): ReadonlyMap<string, FileNode> {
 }
 
 /**
- * Resolve `config.entrypoints` into absolute POSIX paths. The schema treats
- * the field as optional and the default is "no entry points declared" — the
- * unused-* rules early-return in that case.
+ * Resolve `config.entrypoints` into absolute POSIX paths, and add what plugins,
+ * HTML pages and (without declared entries) conventions contribute. Entries may
+ * be literal paths or globs, relative to `projectRoot`.
  *
- * 3f.2 Wave 1 only resolves literal paths (no glob expansion). Glob-pattern
- * support lands when discovery is moved behind `@fugazi/config`'s
- * file-pattern API in a later phase. Relative paths are joined against
- * `projectRoot`; paths already absolute are normalised to POSIX-style
- * separators so they line up with the FileNode key set.
+ * `unmatched` lists declared entries that name no project file. When that is all
+ * of them the project is analyzed as if none were declared: measuring
+ * reachability from files that do not exist would flag every file.
  */
 function resolveEntryPoints(
   config: { readonly entrypoints?: readonly string[] | undefined },
   projectRoot: string,
   activePlugins: readonly PluginDef[],
   fileNodes: ReadonlyMap<string, FileNode>,
-): readonly string[] {
+  pageScripts: readonly string[],
+): { readonly entryPoints: readonly string[]; readonly unmatched: readonly string[] } {
   const out: string[] = [];
+  const unmatched: string[] = [];
   const seen = new Set<string>();
   const push = (abs: string): void => {
     const norm = toPosix(abs);
@@ -746,36 +775,37 @@ function resolveEntryPoints(
     }
   };
 
-  // 1. User-declared entry points from config.entrypoints. Supports both
-  //    literal paths and glob patterns. A "glob-like" entry is one that
-  //    contains `*`, `?`, `[`, or `{` — those are expanded against the
-  //    discovered file set; literal entries are pushed as-is so the
-  //    no-discovery test paths still resolve.
-  const raw = config.entrypoints;
-  if (raw !== undefined) {
-    const rootPosix = toPosix(projectRoot);
-    const rootPrefix = rootPosix.endsWith('/') ? rootPosix : `${rootPosix}/`;
-    for (const entry of raw) {
-      if (isGlobLike(entry) && fileNodes.size > 0) {
-        for (const node of fileNodes.values()) {
-          const rel = node.path.startsWith(rootPrefix)
-            ? node.path.slice(rootPrefix.length)
-            : node.path;
-          if (matchesGlob(entry, rel)) push(node.path);
-        }
-      } else {
-        const abs = isAbsolute(entry) ? entry : join(projectRoot, entry);
-        push(abs);
+  // 1. User-declared entry points from config.entrypoints. A "glob-like" entry
+  //    contains `*`, `?`, `[`, or `{` and is expanded against the discovered
+  //    file set; literal entries are pushed as-is so the no-discovery test
+  //    paths still resolve.
+  const raw = config.entrypoints ?? [];
+  const rootPosix = toPosix(projectRoot);
+  const rootPrefix = rootPosix.endsWith('/') ? rootPosix : `${rootPosix}/`;
+  for (const entry of raw) {
+    if (isGlobLike(entry) && fileNodes.size > 0) {
+      let hits = 0;
+      for (const node of fileNodes.values()) {
+        const rel = node.path.startsWith(rootPrefix)
+          ? node.path.slice(rootPrefix.length)
+          : node.path;
+        if (!matchesGlob(entry, rel)) continue;
+        push(node.path);
+        hits += 1;
       }
+      if (hits === 0) unmatched.push(entry);
+    } else {
+      const abs = isAbsolute(entry) ? entry : join(projectRoot, entry);
+      push(abs);
+      if (fileNodes.size > 0 && !fileNodes.has(toPosix(abs))) unmatched.push(entry);
     }
   }
+  for (const path of pageScripts) if (fileNodes.has(path)) push(path);
 
   // 2. Plugin-contributed entry points. Each pattern is matched against
   // every discovered file's project-relative POSIX path. Matches enter the
   // entry-point set as absolute POSIX paths.
   if (activePlugins.length > 0 && fileNodes.size > 0) {
-    const rootPosix = toPosix(projectRoot);
-    const rootPrefix = rootPosix.endsWith('/') ? rootPosix : `${rootPosix}/`;
     for (const plugin of activePlugins) {
       for (const pattern of plugin.entryPoints) {
         for (const node of fileNodes.values()) {
@@ -794,14 +824,14 @@ function resolveEntryPoints(
   //    test files, …) so unconfigured projects still get accurate reachability.
   //    Purely additive on top of any plugin-contributed entries; skipped the
   //    moment the user takes control via config.entrypoints.
-  const hasUserEntries = raw !== undefined && raw.length > 0;
+  const hasUserEntries = raw.length > unmatched.length;
   if (!hasUserEntries && fileNodes.size > 0) {
     for (const abs of inferEntryPoints(toPosix(projectRoot), fileNodes, nodeFsAdapter)) {
       push(abs);
     }
   }
 
-  return out;
+  return { entryPoints: out, unmatched };
 }
 
 /**
