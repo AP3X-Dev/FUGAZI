@@ -174,6 +174,7 @@ interface SwcParseOptions {
   readonly tsx?: boolean;
   readonly jsx?: boolean;
   readonly decorators?: boolean;
+  readonly allowReturnOutsideFunction?: boolean;
 }
 
 interface SwcModuleExports {
@@ -215,9 +216,15 @@ function swcOptionsFor(lang: Language): SwcParseOptions {
       return { syntax: 'typescript', tsx: true, decorators: true };
     // JSX in plain `.js` files is common (React projects), and `<` cannot start
     // an expression in ECMAScript, so accepting it never changes other files.
+    // A top-level `return` is legal in CommonJS, which wraps files in a function.
     case 'js':
     case 'jsx':
-      return { syntax: 'ecmascript', jsx: true, decorators: true };
+      return {
+        syntax: 'ecmascript',
+        jsx: true,
+        decorators: true,
+        allowReturnOutsideFunction: true,
+      };
   }
 }
 
