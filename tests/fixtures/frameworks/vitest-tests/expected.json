@@ -22,6 +22,7 @@
       "unresolved-imports": 0,
       "unused-class-members": 0,
       "unused-deps": 0,
+      "unused-dev-deps": 0,
       "unused-enum-members": 0,
       "unused-exports": 0,
       "unused-files": 0,

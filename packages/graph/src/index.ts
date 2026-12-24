@@ -93,9 +93,11 @@ export {
 
 export {
   type PythonManifest,
+  type PythonScope,
   EMPTY_PYTHON_MANIFEST,
   PYTHON_STDLIB_MODULES,
   buildSysPathRoots,
+  declaresPythonPackage,
   extractRequirementName,
   findPackageRoot as findPythonPackageRoot,
   findVirtualenv,
@@ -106,6 +108,7 @@ export {
   loadPythonManifest,
   normalizePackageName,
   parseRelativeSpec,
+  pythonScope,
   resolveInVirtualenv,
   resolvePyRelative,
   resolveSysPath,

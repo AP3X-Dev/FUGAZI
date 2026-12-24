@@ -22,10 +22,12 @@
  * The function is synchronous and never throws. Inputs are not mutated.
  */
 
-import { type PythonManifest, loadPythonManifest } from '../resolve-py/manifest.js';
+import { isBuiltin } from 'node:module';
+import type { PythonManifest } from '../resolve-py/manifest.js';
 import { resolvePyRelative } from '../resolve-py/relative.js';
+import { declaresPythonPackage, pythonScope } from '../resolve-py/scope.js';
 import { isPythonStdlib } from '../resolve-py/stdlib.js';
-import { resolveSysPath } from '../resolve-py/sys-path.js';
+import { resolveInRoots } from '../resolve-py/sys-path.js';
 import { findVirtualenv, resolveInVirtualenv } from '../resolve-py/virtualenv.js';
 import { matchesAliasPrefix, resolveAlias } from './alias.js';
 import { type FsAdapter, nodeFsAdapter } from './fs-adapter.js';
@@ -179,6 +181,8 @@ export function resolve(specifier: string, fromFile: string, ctx: ResolverContex
   if (looksBare(specifier)) {
     const hit = resolveNodeModules(specifier, fromFile, ctx.conditions, fs);
     if (hit !== null) return { kind: 'resolved', target: hit };
+    // `fs`, `path`, …: the unprefixed spelling of a Node built-in.
+    if (isBuiltin(specifier)) return { kind: 'builtin', source: specifier };
     // Recognized as a real module name but absent on disk -> external.
     return { kind: 'external', source: specifier };
   }
@@ -244,7 +248,8 @@ function resolvePython(
   }
 
   // 3. Absolute import — try the project's sys.path roots first.
-  const sysHit = resolveSysPath(specifier, ctx.projectRoot, fs);
+  const scope = pythonScope(fromFile, ctx, fs);
+  const sysHit = resolveInRoots(specifier, scope.roots, fs);
   if (sysHit !== null) return { kind: 'resolved', target: sysHit };
 
   // 4. Manifest + virtualenv.
@@ -252,18 +257,13 @@ function resolvePython(
   const head = dot === -1 ? specifier : specifier.slice(0, dot);
   if (head === '') return { kind: 'unresolved', source: specifier };
 
-  // PEP 503 normalize the head for manifest lookup.
-  const normalizedHead = head.toLowerCase().replace(/[-_.]+/g, '-');
-
-  const manifest = ctx.pythonManifest ?? loadPythonManifest(ctx.projectRoot, fs);
-  if (manifest.all.has(normalizedHead)) {
+  if (declaresPythonPackage(scope.declared, head)) {
     return { kind: 'external', source: specifier };
   }
 
-  const sitePackages = findVirtualenv(ctx.projectRoot, fs);
-  if (sitePackages !== null) {
-    const venvHit = resolveInVirtualenv(specifier, sitePackages, fs);
-    if (venvHit !== null) {
+  for (const dir of scope.projectDirs) {
+    const sitePackages = findVirtualenv(dir, fs);
+    if (sitePackages !== null && resolveInVirtualenv(specifier, sitePackages, fs) !== null) {
       return { kind: 'external', source: specifier };
     }
   }

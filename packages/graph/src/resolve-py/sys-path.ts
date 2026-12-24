@@ -57,11 +57,19 @@ export function resolveSysPath(
   projectRoot: string,
   fs: FsAdapter,
 ): string | null {
+  return resolveInRoots(specifier, buildSysPathRoots(projectRoot, fs), fs);
+}
+
+/** Resolve an absolute dotted import against `roots`, first hit wins. */
+export function resolveInRoots(
+  specifier: string,
+  roots: readonly string[],
+  fs: FsAdapter,
+): string | null {
   if (specifier === '' || specifier.startsWith('.')) return null;
   const segments = specifier.split('.');
   if (segments.some((s) => s === '')) return null;
 
-  const roots = buildSysPathRoots(projectRoot, fs);
   for (const root of roots) {
     const hit = probeRoot(root, segments, fs);
     if (hit !== null) return hit;
