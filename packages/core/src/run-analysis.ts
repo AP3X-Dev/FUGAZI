@@ -131,50 +131,13 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
     graph = options.preBuiltGraph;
     filesScanned = 0;
   } else {
-    // Phase 1: discover.
-    emitter.emit({ kind: 'discover.start' });
-    checkAborted(signal, 'discover');
-    const { sources: discovered, pages } = await discoverFiles(projectRoot, options.config.exclude);
-    htmlPages = pages;
-    emitter.emit({ kind: 'discover.done', fileCount: discovered.length });
-    checkAborted(signal, 'discover');
-
-    // Phase 2: extract. Throttle progress emission to ~20 ticks total so
-    // very large file sets don't flood the listener.
-    emitter.emit({ kind: 'extract.start', total: discovered.length });
-    checkAborted(signal, 'extract');
-    const aggregate = await extractInventories(discovered, emitter, signal);
-    const inventories = aggregate.outputs;
-    filesByLang = { ts: aggregate.filesByLang.ts, py: aggregate.filesByLang.py };
-    parseErrorTotal = aggregate.parseErrors.total;
-    parseErrorByLang = {
-      ts: aggregate.parseErrors.byLang.ts,
-      py: aggregate.parseErrors.byLang.py,
-    };
-    emitter.emit({ kind: 'extract.done' });
-    checkAborted(signal, 'extract');
-
-    // Phase 3: graph. Shared inventories flow forward (no JSON round-trip).
-    emitter.emit({ kind: 'graph.start' });
-    checkAborted(signal, 'graph');
-    const fileNodes = buildFileNodes(discovered, inventories);
-    // Phase 4f T381: load the project's Python manifest ONCE per run so the
-    // resolver can classify imports of declared dependencies (`flask`,
-    // `pydantic`, etc.) as `external` rather than `unresolved`. The walk
-    // probes pyproject.toml → setup.cfg → setup.py → requirements*.txt at
-    // the project root (loadPythonManifest handles the fallback chain). When
-    // no Python files exist we still load it once — the cost is one stat and
-    // is amortised across the whole run.
-    const pythonManifest = loadPythonManifestForRun(projectRoot, aggregate.filesByLang.py);
-    graph = buildGraph({
-      files: fileNodes,
-      resolverContext: {
-        projectRoot,
-        ...(pythonManifest !== undefined ? { pythonManifest } : {}),
-      },
-    });
-    emitter.emit({ kind: 'graph.done', edgeCount: graph.edges.length });
-    checkAborted(signal, 'graph');
+    const project = await loadProject(projectRoot, options.config.exclude, emitter, signal);
+    const { inventories } = project;
+    graph = project.graph;
+    htmlPages = project.pages;
+    filesByLang = project.filesByLang;
+    parseErrorTotal = project.parseErrors.total;
+    parseErrorByLang = project.parseErrors.byLang;
     filesScanned = inventories.size;
     // Build the FileId-keyed complexity map after graph assigns ids.
     const built = new Map<FileId, FileComplexity>();
@@ -318,6 +281,83 @@ export async function runAnalysis(options: RunAnalysisOptions): Promise<RunAnaly
       determinismHash,
     }),
   }) satisfies RunAnalysisResult;
+}
+
+interface LoadedProject {
+  readonly graph: Graph;
+  readonly inventories: ReadonlyMap<string, ExtractOutput>;
+  /** HTML files, in path order. */
+  readonly pages: readonly string[];
+  readonly filesByLang: ExtractAggregate['filesByLang'];
+  readonly parseErrors: ExtractAggregate['parseErrors'];
+}
+
+/** Phases 1-3: find the source files, parse them, link them into a graph. */
+async function loadProject(
+  projectRoot: string,
+  exclude: readonly string[] | undefined,
+  emitter: ProgressEmitter,
+  signal: AbortSignal | undefined,
+): Promise<LoadedProject> {
+  // Phase 1: discover.
+  emitter.emit({ kind: 'discover.start' });
+  checkAborted(signal, 'discover');
+  const { sources: discovered, pages } = await discoverFiles(projectRoot, exclude);
+  emitter.emit({ kind: 'discover.done', fileCount: discovered.length });
+  checkAborted(signal, 'discover');
+
+  // Phase 2: extract. Throttle progress emission to ~20 ticks total so
+  // very large file sets don't flood the listener.
+  emitter.emit({ kind: 'extract.start', total: discovered.length });
+  checkAborted(signal, 'extract');
+  const aggregate = await extractInventories(discovered, emitter, signal);
+  const inventories = aggregate.outputs;
+  emitter.emit({ kind: 'extract.done' });
+  checkAborted(signal, 'extract');
+
+  // Phase 3: graph. Shared inventories flow forward (no JSON round-trip).
+  emitter.emit({ kind: 'graph.start' });
+  checkAborted(signal, 'graph');
+  const fileNodes = buildFileNodes(discovered, inventories);
+  // Phase 4f T381: load the project's Python manifest ONCE per run so the
+  // resolver can classify imports of declared dependencies (`flask`,
+  // `pydantic`, etc.) as `external` rather than `unresolved`. The walk
+  // probes pyproject.toml → setup.cfg → setup.py → requirements*.txt at
+  // the project root (loadPythonManifest handles the fallback chain). When
+  // no Python files exist we still load it once — the cost is one stat and
+  // is amortised across the whole run.
+  const pythonManifest = loadPythonManifestForRun(projectRoot, aggregate.filesByLang.py);
+  const graph = buildGraph({
+    files: fileNodes,
+    resolverContext: {
+      projectRoot,
+      ...(pythonManifest !== undefined ? { pythonManifest } : {}),
+    },
+  });
+  emitter.emit({ kind: 'graph.done', edgeCount: graph.edges.length });
+  checkAborted(signal, 'graph');
+  return {
+    graph,
+    inventories,
+    pages,
+    filesByLang: aggregate.filesByLang,
+    parseErrors: aggregate.parseErrors,
+  };
+}
+
+/**
+ * The module graph `runAnalysis` works on, for consumers that query it
+ * themselves. Going through the same discovery, parsers and resolver keeps
+ * their answers in line with the reports.
+ */
+export async function buildProjectGraph(options: {
+  readonly projectRoot: string;
+  readonly config: Pick<RunAnalysisOptions['config'], 'exclude'>;
+  readonly abortSignal?: AbortSignal | undefined;
+}): Promise<Graph> {
+  const { projectRoot, config, abortSignal } = options;
+  const emitter = new ProgressEmitter(undefined);
+  return (await loadProject(toPosix(projectRoot), config.exclude, emitter, abortSignal)).graph;
 }
 
 /* -------------------------------------------------------------------------- */

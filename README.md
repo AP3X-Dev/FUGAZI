@@ -151,8 +151,8 @@ Common commands:
 | `fugazi health` | Run complexity and maintainability rules. |
 | `fugazi health --score` | Print only the integer project health score. |
 | `fugazi audit` | Build and print inventory/metrics without diagnostics. |
-| `fugazi trace --file <path>` | Show importers for a file. |
-| `fugazi trace --export <name>` | Show importers for a named export. |
+| `fugazi trace --file <path>` | List the files that import a file, directly or through others. |
+| `fugazi trace --export <name>` | List the files that import a named export. Add `--file` when several files declare the name. |
 | `fugazi explain <rule-id>` | Explain a rule and how to suppress it. |
 | `fugazi schema` | Print the configuration JSON schema. |
 | `fugazi schema --markdown` | Print the configuration schema as Markdown. |

@@ -143,6 +143,8 @@ export interface TraceFileOptions extends BaseAnalysisOptions {
 export interface TraceExportOptions extends BaseAnalysisOptions {
   /** Named export to trace across the reverse-import index. */
   readonly exportName: string;
+  /** Only trace the export of this file, when several declare the name. */
+  readonly targetFile?: string;
 }
 
 export interface TraceResult {
@@ -153,6 +155,11 @@ export interface TraceResult {
    * BFS path-lists.
    */
   readonly chains: readonly (readonly string[])[];
-  /** Resolved absolute POSIX path of the trace target (file or export). */
+  /** Resolved absolute POSIX path of the target file, or the export name. */
   readonly target: string;
+  /**
+   * Whether the target exists: the file is part of the project, or some file
+   * declares the name. Tells "nobody imports it" from "never heard of it".
+   */
+  readonly found: boolean;
 }

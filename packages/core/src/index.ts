@@ -56,7 +56,7 @@ export type { Reporter, ReporterFormat, ReporterMeta } from './reporter/index.js
 export { createCodeDuplicationRule } from './rules/code-duplication.js';
 export { createCognitiveComplexityRule } from './rules/cognitive-complexity.js';
 export { createComplexityHotspotRule } from './rules/complexity-hotspot.js';
-export { runAnalysis } from './run-analysis.js';
+export { buildProjectGraph, runAnalysis } from './run-analysis.js';
 export {
   DEAD_CODE_RULES,
   DUPES_RULES,

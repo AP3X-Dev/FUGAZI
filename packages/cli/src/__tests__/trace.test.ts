@@ -66,4 +66,56 @@ describe('trace', () => {
       }
     });
   });
+
+  const PY_FIXTURE = {
+    'src/engine/services/sessions.py': 'class Sessions:\n    pass\n\ndef unused():\n    pass\n',
+    'src/engine/services/__init__.py': '',
+    'src/engine/api.py': 'from src.engine.services.sessions import Sessions\n',
+    'src/engine/lazy.py': 'def load():\n    from .services import sessions\n    return sessions\n',
+    'tests/test_api.py': 'from src.engine.api import Sessions\n',
+    'other.py': 'Sessions = 1\n',
+  } as const;
+
+  async function trace(args: readonly string[]): Promise<{
+    readonly code: number;
+    readonly lines: readonly string[];
+    readonly stderr: string;
+  }> {
+    return withTempProject(PY_FIXTURE, async (root) => {
+      const cwd = process.cwd();
+      process.chdir(root);
+      try {
+        const ctx = makeContext();
+        const code = await runCli(['trace', ...args], ctx);
+        const lines = ctx
+          .getStdout()
+          .trimEnd()
+          .split('\n')
+          .slice(1)
+          .map((line) => line.replace(/^.*?(?=src\/|tests\/|other)/, ''));
+        return { code, lines, stderr: ctx.getStderr() };
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+  }
+
+  it('--file lists the importers of a Python file', async () => {
+    const { code, lines } = await trace(['--file', 'src/engine/services/sessions.py']);
+    expect(code).toBe(0);
+    expect(lines).toEqual(['src/engine/api.py', 'src/engine/lazy.py', 'tests/test_api.py']);
+  });
+
+  it('--export works by itself and lists only files that use the name', async () => {
+    const { code, lines } = await trace(['--export', 'Sessions']);
+    expect(code).toBe(0);
+    expect(lines).toEqual(['src/engine/api.py', 'tests/test_api.py']);
+  });
+
+  it('tells an export nobody imports from one that does not exist', async () => {
+    expect(await trace(['--export', 'unused'])).toMatchObject({ code: 0, lines: ['(none)'] });
+    const missing = await trace(['--export', 'Nowhere']);
+    expect(missing.code).toBe(2);
+    expect(missing.stderr).toContain('no file declares: Nowhere');
+  });
 });
