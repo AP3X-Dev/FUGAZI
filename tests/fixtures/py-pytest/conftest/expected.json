@@ -6,6 +6,7 @@
   "actions": [],
   "activePlugins": [
     "dataclasses",
+    "pytest",
     "unittest"
   ],
   "issues": [],

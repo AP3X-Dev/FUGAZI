@@ -23,15 +23,23 @@
  *     The parent-file's own usages also count as "used" — within-file
  *     references prove the member is wired in.
  *
+ *     `Inventory.referencedNames` widens this: an object is routinely used in
+ *     files that never import its class (it is passed in, injected, faked in a
+ *     test), so a name mentioned ANYWHERE in the project counts as used. Two
+ *     classes that share a member name therefore shield each other; a finding
+ *     means that nothing in the project mentions the name.
+ *
  *   Skipped:
  *
  *     - Non-exported parent declarations (out of scope — internal members
  *       are unrelated to public-surface dead code).
  *     - Empty `members` arrays (the visitor populates this only for `class`
  *       and `enum` kinds; other kinds are silently ignored).
- *     - Inheritance: the current Inventory has no superclass / `extends`
- *       information. A subclass that overrides a base-class member would
- *       NOT register as a usage — DEFERRED to a later visitor enrichment.
+ *     - Classes with a base outside the project, directly or through another
+ *       project class: the framework reaches their members (enum values by
+ *       lookup, `model_config`, React lifecycle, test cases), and which ones
+ *       cannot be told from here.
+ *     - JavaScript constructors.
  *
  *   Range emitted: the parent declaration's range. The visitor does not
  *   record per-member ranges; we surface the parent so reporters can guide
@@ -58,138 +66,18 @@ const ENUM_KIND = 'unused-enum-members' as const;
 const CLASS_KIND = 'unused-class-members' as const;
 
 /**
- * Phase 4c T333. Python "dunder" (double-underscore) lifecycle methods that
- * runtime / language semantics invoke on the user's behalf. A class member
- * matching any of these is presumed-used regardless of intra-project
- * references. Includes operator overloads + the `r`/`i` reflected/in-place
- * variants. ~50 names total — chosen for v1 coverage; the plugin layer
- * (Phase 4d) refines via per-framework `usedClassMembers` rules.
+ * Python "dunder" names (`__init__`, `__post_init__`, `__slots__`, …). The
+ * language reserves the form for names that the runtime and the standard library
+ * look up themselves, so a class member spelled that way is presumed used
+ * regardless of intra-project references.
  */
-const PY_DUNDER_LIFECYCLE_METHODS: ReadonlySet<string> = new Set([
-  // Construction / destruction
-  '__init__',
-  '__init_subclass__',
-  '__new__',
-  '__del__',
-  // Conversion / representation
-  '__repr__',
-  '__str__',
-  '__bytes__',
-  '__format__',
-  '__hash__',
-  '__bool__',
-  // Class / attribute access
-  '__class_getitem__',
-  '__getattr__',
-  '__setattr__',
-  '__delattr__',
-  '__getattribute__',
-  '__dir__',
-  // Container protocol
-  '__call__',
-  '__len__',
-  '__length_hint__',
-  '__iter__',
-  '__next__',
-  '__reversed__',
-  '__contains__',
-  '__getitem__',
-  '__setitem__',
-  '__delitem__',
-  '__missing__',
-  // Context-manager protocol
-  '__enter__',
-  '__exit__',
-  '__aenter__',
-  '__aexit__',
-  // Async
-  '__await__',
-  '__aiter__',
-  '__anext__',
-  // Comparison
-  '__eq__',
-  '__ne__',
-  '__lt__',
-  '__le__',
-  '__gt__',
-  '__ge__',
-  // Arithmetic + reflected + in-place
-  '__add__',
-  '__radd__',
-  '__iadd__',
-  '__sub__',
-  '__rsub__',
-  '__isub__',
-  '__mul__',
-  '__rmul__',
-  '__imul__',
-  '__truediv__',
-  '__rtruediv__',
-  '__itruediv__',
-  '__floordiv__',
-  '__rfloordiv__',
-  '__ifloordiv__',
-  '__mod__',
-  '__rmod__',
-  '__imod__',
-  '__pow__',
-  '__rpow__',
-  '__ipow__',
-  '__matmul__',
-  '__rmatmul__',
-  '__imatmul__',
-  // Bitwise
-  '__and__',
-  '__rand__',
-  '__iand__',
-  '__or__',
-  '__ror__',
-  '__ior__',
-  '__xor__',
-  '__rxor__',
-  '__ixor__',
-  '__lshift__',
-  '__rlshift__',
-  '__ilshift__',
-  '__rshift__',
-  '__rrshift__',
-  '__irshift__',
-  // Unary
-  '__neg__',
-  '__pos__',
-  '__abs__',
-  '__invert__',
-  // Numeric coercions
-  '__int__',
-  '__float__',
-  '__complex__',
-  '__round__',
-  '__index__',
-  // Pickle / copy
-  '__reduce__',
-  '__reduce_ex__',
-  '__getstate__',
-  '__setstate__',
-  '__copy__',
-  '__deepcopy__',
-  // Descriptor protocol
-  '__get__',
-  '__set__',
-  '__delete__',
-  '__set_name__',
-  // Class machinery
-  '__instancecheck__',
-  '__subclasscheck__',
-  '__subclasshook__',
-  // Frozen-set / mapping
-  '__weakref__',
-]);
+const PY_DUNDER_RE = /^__\w+__$/;
 
 /**
  * Phase 4c T333 + Phase 4d T346. Build the per-class set of member names
  * that should NOT be flagged as unused. Returns null for non-Python classes
  * (caller skips the lookup). Includes:
- *   - All dunder lifecycle methods that the class actually defines.
+ *   - All dunder members that the class actually defines.
  *   - All members whose decorators overlap with the active plugins'
  *     `usedDecorators` allowlist (T346 refinement). Bare-form names like
  *     `'fixture'` match both `@fixture` and `@pytest.fixture` — the rule
@@ -206,7 +94,7 @@ function buildPyMemberExemptions(
 ): ReadonlySet<string> {
   const out = new Set<string>();
   for (const m of decl.members) {
-    if (PY_DUNDER_LIFECYCLE_METHODS.has(m)) out.add(m);
+    if (PY_DUNDER_RE.test(m)) out.add(m);
   }
   // Phase 4f T381. AnnAssign-shaped class members (annotated class
   // attributes — `class User(BaseModel): name: str`) are the canonical
@@ -296,6 +184,17 @@ function collectCandidates(ctx: RuleContext): readonly MemberCandidate[] {
     }
   }
 
+  const mentioned = new Set<string>();
+  const basesByName = new Map<string, readonly string[]>();
+  for (const node of ctx.graph.files.values()) {
+    for (const name of node.inventory.referencedNames ?? []) mentioned.add(name);
+    for (const { kind, name, bases } of node.inventory.declarations) {
+      // `Base = declarative_base()`: a base class made elsewhere.
+      if (kind === 'variable') continue;
+      basesByName.set(name, [...(basesByName.get(name) ?? []), ...(bases ?? [])]);
+    }
+  }
+
   const candidates: MemberCandidate[] = [];
   for (const node of ctx.graph.files.values()) {
     const isPy = node.path.endsWith('.py') || node.inventory.lang === 'py';
@@ -303,6 +202,7 @@ function collectCandidates(ctx: RuleContext): readonly MemberCandidate[] {
       if (decl.kind !== 'enum' && decl.kind !== 'class') continue;
       if (!decl.exported) continue;
       if (decl.members.length === 0) continue;
+      if (hasOutsideBase(decl, basesByName)) continue;
 
       // Phase 4c T333 + Phase 4d T346: build the per-class Python exemption
       // set. Members matching the dunder allowlist OR carrying an
@@ -311,7 +211,8 @@ function collectCandidates(ctx: RuleContext): readonly MemberCandidate[] {
       const pyExempt = isPy ? buildPyMemberExemptions(decl, pluginUsedDecorators) : null;
 
       for (const member of decl.members) {
-        if (pyExempt?.has(member)) continue;
+        if (pyExempt?.has(member) || mentioned.has(member)) continue;
+        if (!isPy && member === 'constructor') continue;
         if (isMemberUsed(member, decl.name, node.id as unknown as number, ctx.graph, outgoing)) {
           continue;
         }
@@ -337,6 +238,32 @@ function collectCandidates(ctx: RuleContext): readonly MemberCandidate[] {
   const frozen = Object.freeze(candidates);
   cache.set(ctx, frozen);
   return frozen;
+}
+
+/** Bases that call nothing on their subclasses. */
+const INERT_BASES: ReadonlySet<string> = new Set([
+  'object',
+  'Object',
+  'ABC',
+  'Generic',
+  'Protocol',
+]);
+
+/** Whether `decl` inherits, at any distance, from a class the project does not define. */
+function hasOutsideBase(
+  decl: Declaration,
+  basesByName: ReadonlyMap<string, readonly string[]>,
+): boolean {
+  const seen = new Set<string>();
+  const queue = [...(decl.bases ?? [])];
+  for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+    if (seen.has(name) || INERT_BASES.has(name)) continue;
+    seen.add(name);
+    const bases = basesByName.get(name);
+    if (bases === undefined) return true;
+    queue.push(...bases);
+  }
+  return false;
 }
 
 function isMemberUsed(

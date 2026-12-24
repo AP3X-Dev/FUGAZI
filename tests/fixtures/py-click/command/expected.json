@@ -5,6 +5,7 @@
   },
   "actions": [],
   "activePlugins": [
+    "click",
     "dataclasses"
   ],
   "issues": [],

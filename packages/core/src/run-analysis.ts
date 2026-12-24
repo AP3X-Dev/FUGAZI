@@ -47,6 +47,7 @@ import {
   buildGraph,
   loadPythonManifest,
   nodeFsAdapter,
+  pythonScope,
 } from '@fugazi/graph';
 import {
   type PluginDef,
@@ -850,7 +851,19 @@ function detectActivePluginsForRun(
     const rel = node.path.startsWith(rootPrefix) ? node.path.slice(rootPrefix.length) : node.path;
     files.push(rel);
   }
-  return detectActivePlugins(plugins, { pkg, files });
+  // Python frameworks are declared in Python manifests, and a project below the
+  // root has its own.
+  const scopeCtx = { projectRoot: rootPosix };
+  const declared = new Set<string>();
+  for (const path of fileNodes.keys()) {
+    if (fileLang(path) !== 'py') continue;
+    for (const name of pythonScope(path, scopeCtx, nodeFsAdapter).declared) declared.add(name);
+  }
+  return detectActivePlugins(plugins, {
+    pkg,
+    files,
+    pyManifest: { runtime: declared, dev: new Set() },
+  });
 }
 
 interface MinimalPackageJson {

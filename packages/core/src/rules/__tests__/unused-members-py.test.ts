@@ -61,6 +61,7 @@ interface FileSpec {
   readonly declarations?: readonly Declaration[];
   readonly usages?: readonly Usage[];
   readonly importsTo?: readonly string[];
+  readonly referencedNames?: readonly string[];
 }
 
 function buildFixture(specs: readonly FileSpec[]): {
@@ -79,6 +80,7 @@ function buildFixture(specs: readonly FileSpec[]): {
       declarations: Object.freeze([...(spec.declarations ?? [])]),
       imports: Object.freeze([]),
       usages: Object.freeze([...(spec.usages ?? [])]),
+      ...(spec.referencedNames !== undefined ? { referencedNames: spec.referencedNames } : {}),
     });
     fileNodes.set(spec.path, { id, path: spec.path, inventory });
     filesById.set(id, { id, path: spec.path, inventory });
@@ -155,7 +157,7 @@ describe('unused-class-members — Python (T333)', () => {
     const fix = buildFixture([
       {
         path: '/proj/models.py',
-        declarations: [pyClassDecl('Service', ['__str__'])],
+        declarations: [pyClassDecl('Service', ['__str__', '__post_init__'])],
       },
     ]);
     expect(createUnusedClassMembersRule('error')(ctx(fix))).toEqual([]);
@@ -278,6 +280,53 @@ describe('unused-class-members — Python (T333)', () => {
     expect(findings[0]?.message).toBe(
       'unused-class-members: Service.helper in /proj/models.py has no consumers',
     );
+  });
+});
+
+describe('unused-class-members — inherited and indirect use', () => {
+  const classDecl = (
+    name: string,
+    members: readonly string[],
+    bases: readonly string[],
+  ): Declaration => ({ ...pyClassDecl(name, members), bases });
+
+  it('members of a class with a base outside the project are NOT flagged', () => {
+    const fix = buildFixture([
+      {
+        path: '/proj/models.py',
+        declarations: [
+          classDecl('Base', ['shared'], ['BaseModel']),
+          classDecl('Call', ['model_config'], ['Base']),
+          classDecl('Color', ['RED'], ['str', 'Enum']),
+          { ...pyClassDecl('Made', []), kind: 'variable' },
+          classDecl('Row', ['id'], ['Made']),
+        ],
+      },
+    ]);
+    expect(createUnusedClassMembersRule('error')(ctx(fix))).toEqual([]);
+  });
+
+  it('members of a class with only project or inert bases ARE flagged', () => {
+    const fix = buildFixture([
+      {
+        path: '/proj/models.py',
+        declarations: [
+          classDecl('Base', ['shared'], ['ABC']),
+          classDecl('Call', ['extra'], ['Base', 'Generic']),
+        ],
+      },
+    ]);
+    const findings = createUnusedClassMembersRule('error')(ctx(fix));
+    expect(findings.map((f) => f.message.split(' ')[1])).toEqual(['Base.shared', 'Call.extra']);
+  });
+
+  it('a name mentioned in a file that does not import the class counts as used', () => {
+    const fix = buildFixture([
+      { path: '/proj/models.py', declarations: [pyClassDecl('Store', ['save', 'load'])] },
+      { path: '/proj/handler.py', referencedNames: ['save'] },
+    ]);
+    const findings = createUnusedClassMembersRule('error')(ctx(fix));
+    expect(findings.map((f) => f.message.split(' ')[1])).toEqual(['Store.load']);
   });
 });
 

@@ -5,6 +5,7 @@
   },
   "actions": [],
   "activePlugins": [
+    "aiohttp",
     "dataclasses"
   ],
   "issues": [],

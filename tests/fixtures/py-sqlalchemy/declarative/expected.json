@@ -5,7 +5,8 @@
   },
   "actions": [],
   "activePlugins": [
-    "dataclasses"
+    "dataclasses",
+    "sqlalchemy"
   ],
   "issues": [
     {
@@ -24,26 +25,6 @@
           "byteOffset": 0,
           "column": 0,
           "line": 1
-        }
-      },
-      "severity": "error"
-    },
-    {
-      "className": "User",
-      "file": "src/models.py",
-      "kind": "unused-class-members",
-      "memberName": "__tablename__",
-      "message": "unused-class-members: User.__tablename__ in <root>/src/models.py has no consumers",
-      "range": {
-        "end": {
-          "byteOffset": 105,
-          "column": 14,
-          "line": 8
-        },
-        "start": {
-          "byteOffset": 34,
-          "column": 0,
-          "line": 5
         }
       },
       "severity": "error"
@@ -101,7 +82,7 @@
       "private-type-leak": 0,
       "unlisted-dependencies": 0,
       "unresolved-imports": 0,
-      "unused-class-members": 4,
+      "unused-class-members": 3,
       "unused-deps": 0,
       "unused-dev-deps": 0,
       "unused-enum-members": 0,
