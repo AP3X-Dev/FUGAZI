@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import('../dist/index.js').then(async (m) => {
-  const exit = await m.run(process.argv.slice(2));
-  process.exit(exit);
-});
+import { exitWhenFlushed, exitWhenReaderLeaves } from './stdio.js';
+
+exitWhenReaderLeaves();
+import('../dist/index.js').then(async (m) => exitWhenFlushed(await m.run(process.argv.slice(2))));
