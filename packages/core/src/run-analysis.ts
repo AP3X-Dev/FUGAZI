@@ -59,6 +59,7 @@ import {
   type DiscriminatedIssue,
   type FileId,
   FugaziCoreError,
+  FugaziParseError,
   type Range,
   type RuleId,
   assignFileIds,
@@ -587,9 +588,9 @@ async function extractOne(path: string): Promise<ExtractOutput | null> {
   };
   try {
     result = await parse(source, { filename: path, lang: langForExtension(path) });
-  } catch {
-    // Hard parser failure (e.g. WASM not loaded). Fail-soft per the
-    // never-throws contract — represent the file as empty inventory.
+  } catch (error) {
+    // Fail-soft on a source the parser chokes on.
+    rethrowUnusableParser(error);
     return emptyExtract('ts');
   }
   if (result.program === null) {
@@ -611,10 +612,20 @@ async function extractOnePython(path: string, source: string): Promise<ExtractOu
     const inventory = buildPyInventory(result.program, source, path);
     const complexity = computeComplexityPy(result.program, source);
     return { inventory, complexity, lang: 'py', parseErrorCount: result.errors.length };
-  } catch {
-    // Fail-soft on hard parser failure (e.g. WASM not loaded).
+  } catch (error) {
+    // Fail-soft on a source the parser chokes on.
+    rethrowUnusableParser(error);
     return emptyExtract('py');
   }
+}
+
+/**
+ * A parser that cannot load fails for EVERY file. Carrying on would present
+ * each of them as empty, and so as importing nothing: the whole project would
+ * be reported as unused, with zero parse errors. Stop instead.
+ */
+function rethrowUnusableParser(error: unknown): void {
+  if (error instanceof FugaziParseError && error.code.startsWith('WASM_')) throw error;
 }
 
 function emptyInventory(): Inventory {

@@ -18,8 +18,9 @@
  * `null` to clear the cache so the next call re-reads disk.
  */
 
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FugaziError, FugaziParseError, verifyWasmBlob } from '@fugazi/types';
 
@@ -56,6 +57,25 @@ async function loadManifest(): Promise<Manifest> {
 }
 
 /**
+ * Resolve a manifest path to an on-disk path. `node_modules/…` entries are
+ * looked up the way Node does it, from `packageRoot` upwards: package managers
+ * hoist dependencies to the workspace root, or beside this package once it is
+ * installed. The SHA-256 pin is checked wherever the blob is found.
+ */
+function locateBlob(packageRoot: string, entryPath: string): string {
+  const direct = resolve(packageRoot, entryPath);
+  if (!entryPath.startsWith('node_modules/')) return direct;
+  let dir = resolve(packageRoot);
+  while (true) {
+    const candidate = join(dir, entryPath);
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) return direct;
+    dir = parent;
+  }
+}
+
+/**
  * Verify the WASM blob registered under `blobKey` against its pinned SHA-256
  * in the manifest. Returns the absolute on-disk path of the verified blob
  * (resolved relative to `packageRoot`) on success.
@@ -74,7 +94,7 @@ export async function verifyWasmIntegrity(blobKey: string, packageRoot: string):
       context: { blobKey, manifestPath: MANIFEST_PATH },
     });
   }
-  const blobPath = resolve(packageRoot, entry.path);
+  const blobPath = locateBlob(packageRoot, entry.path);
   try {
     await verifyWasmBlob(blobPath, entry.sha256);
   } catch (err) {

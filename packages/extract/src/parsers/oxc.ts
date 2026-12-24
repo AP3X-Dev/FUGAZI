@@ -212,8 +212,9 @@ function swcOptionsFor(lang: Language): SwcParseOptions {
       return { syntax: 'typescript', tsx: false, decorators: true };
     case 'tsx':
       return { syntax: 'typescript', tsx: true, decorators: true };
+    // JSX in plain `.js` files is common (React projects), and `<` cannot start
+    // an expression in ECMAScript, so accepting it never changes other files.
     case 'js':
-      return { syntax: 'ecmascript', jsx: false, decorators: true };
     case 'jsx':
       return { syntax: 'ecmascript', jsx: true, decorators: true };
   }
