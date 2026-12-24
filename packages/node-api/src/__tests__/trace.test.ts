@@ -31,6 +31,7 @@ describe('traceFile()', () => {
     const root = await makeTempDir();
     const result = await traceFile({ projectRoot: root, targetFile: 'nonexistent.ts' });
     expect(result.chains).toEqual([]);
+    expect(result.found).toBe(false);
     expect(typeof result.target).toBe('string');
   });
 
@@ -92,5 +93,23 @@ describe('traceExport()', () => {
     const result = await traceExport({ projectRoot: root, exportName: 'widget' });
     expect(result.target).toBe('widget');
     expect(Array.isArray(result.chains)).toBe(true);
+  });
+
+  it('follows a re-exporting barrel and honours targetFile and exclude', async () => {
+    const root = await makeTempDir();
+    await writeFile(join(root, 'a.ts'), 'export const widget = 1;\n', 'utf8');
+    await writeFile(join(root, 'b.ts'), 'export const widget = 2;\n', 'utf8');
+    await writeFile(join(root, 'barrel.ts'), "export * from './a';\n", 'utf8');
+    await writeFile(join(root, 'uses-a.ts'), "import { widget } from './barrel';\nwidget;\n");
+    await writeFile(join(root, 'uses-b.ts'), "import { widget } from './b';\nwidget;\n");
+    await writeFile(join(root, 'uses-a.gen.ts'), "import { widget } from './a';\nwidget;\n");
+    await writeFile(join(root, '.fugazirc.json'), '{"exclude":["*.gen.ts"]}');
+    const names = async (targetFile?: string): Promise<readonly (string | undefined)[]> => {
+      const options = targetFile !== undefined ? { targetFile } : {};
+      const traced = await traceExport({ projectRoot: root, exportName: 'widget', ...options });
+      return traced.chains.map((chain) => chain[0]?.split(/[\\/]/).at(-1));
+    };
+    expect(await names()).toEqual(['barrel.ts', 'uses-a.ts', 'uses-b.ts']);
+    expect(await names('b.ts')).toEqual(['uses-b.ts']);
   });
 });

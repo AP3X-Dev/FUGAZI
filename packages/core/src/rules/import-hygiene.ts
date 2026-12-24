@@ -41,9 +41,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   type PythonManifest,
-  loadPythonManifest,
+  declaresPythonPackage,
   nodeFsAdapter,
   normalizePackageName,
+  pythonScope,
 } from '@fugazi/graph';
 import type {
   DiscriminatedIssue,
@@ -66,11 +67,18 @@ interface UnresolvedCandidate {
   readonly specifier: string;
 }
 
-interface UnlistedCandidate {
-  readonly file: string;
-  readonly range: Range;
-  readonly specifier: string;
+interface UnlistedCandidate extends UnresolvedCandidate {
+  /** The manifest the dependency was looked for in. */
+  readonly manifest: string;
 }
+
+const PYTHON_MANIFEST_NAMES: Readonly<Record<PythonManifest['source'], string>> = {
+  pyproject: 'pyproject.toml',
+  'setup-cfg': 'setup.cfg',
+  'setup-py': 'setup.py',
+  requirements: 'requirements.txt',
+  none: 'pyproject.toml',
+};
 
 interface DuplicateExportCandidate {
   readonly file: string;
@@ -104,13 +112,9 @@ function collectCandidates(ctx: RuleContext): ImportHygieneCandidates {
   // every edge from the same file.
   const declaredByFile = new Map<string, ReadonlySet<string>>();
 
-  // Phase 4c T332: Python per-directory manifest cache. Keyed by the
-  // manifest-containing directory; the value is the loaded `PythonManifest`.
-  // The lookup walks parents from the importing file up to projectRoot
-  // searching for any of the four canonical manifest filenames.
-  const pyManifestByDir = new Map<string, PythonManifest>();
-  // Per-file cache: importing file path → the resolved Python declared set.
-  const pyDeclaredByFile = new Map<string, ReadonlySet<string>>();
+  // Python scopes (search path + manifests) are cached per directory on this
+  // context object by `pythonScope`.
+  const pyContext = { projectRoot: ctx.projectRoot };
 
   function declaredFor(filePath: string): ReadonlySet<string> {
     const cached = declaredByFile.get(filePath);
@@ -135,26 +139,20 @@ function collectCandidates(ctx: RuleContext): ImportHygieneCandidates {
     return merged;
   }
 
-  /**
-   * T332: resolve the declared-package set for a Python importing file by
-   * walking from its directory up to `projectRoot` looking for any of the
-   * canonical Python manifests (pyproject.toml, setup.cfg, setup.py,
-   * requirements.txt). The first hit wins; missing manifest yields the
-   * empty set (every bare import → unlisted).
-   */
-  function pyDeclaredFor(filePath: string): ReadonlySet<string> {
-    const cached = pyDeclaredByFile.get(filePath);
-    if (cached !== undefined) return cached;
-    const dir = findNearestPyManifestDir(filePath, ctx.projectRoot);
-    let manifest: PythonManifest;
-    if (dir === null) {
-      manifest = loadPyManifestCached(ctx.projectRoot, pyManifestByDir);
-    } else {
-      manifest = loadPyManifestCached(dir, pyManifestByDir);
+  /** Whether the project itself has a top-level module or package `head`. */
+  const isOwnPythonModule = (head: string, roots: readonly string[]): boolean =>
+    roots.some((root) => {
+      const base = `${root}/${head}`;
+      return ctx.fileNodes.has(`${base}.py`) || pythonDirs.has(base);
+    });
+  const pythonDirs = new Set<string>();
+  for (const node of ctx.graph.files.values()) {
+    if (!isPythonFilePath(node.path)) continue;
+    let dir = dirname(node.path);
+    while (!pythonDirs.has(dir) && dir !== dirname(dir)) {
+      pythonDirs.add(dir);
+      dir = dirname(dir);
     }
-    const all = manifest.all;
-    pyDeclaredByFile.set(filePath, all);
-    return all;
   }
 
   const unresolved: UnresolvedCandidate[] = [];
@@ -171,16 +169,17 @@ function collectCandidates(ctx: RuleContext): ImportHygieneCandidates {
     if (fromPath === undefined) continue;
 
     if (isPythonFilePath(fromPath)) {
-      const pyPkg = bareSpecifierToPyPackageName(edge.specifier);
-      if (pyPkg !== undefined) {
-        const declared = pyDeclaredFor(fromPath);
-        if (!declared.has(pyPkg)) {
-          unlisted.push({ file: fromPath, range: edge.loc, specifier: edge.specifier });
-        } else {
-          unresolved.push({ file: fromPath, range: edge.loc, specifier: edge.specifier });
-        }
+      const head = edge.specifier.split('.')[0] ?? '';
+      const scope = pythonScope(fromPath, pyContext, nodeFsAdapter);
+      const finding = { file: fromPath, range: edge.loc, specifier: edge.specifier };
+      if (
+        bareSpecifierToPyPackageName(edge.specifier) === undefined ||
+        declaresPythonPackage(scope.declared, head) ||
+        isOwnPythonModule(head, scope.roots)
+      ) {
+        unresolved.push(finding);
       } else {
-        unresolved.push({ file: fromPath, range: edge.loc, specifier: edge.specifier });
+        unlisted.push({ ...finding, manifest: PYTHON_MANIFEST_NAMES[scope.source] });
       }
       continue;
     }
@@ -189,7 +188,12 @@ function collectCandidates(ctx: RuleContext): ImportHygieneCandidates {
     if (bare !== undefined) {
       const declared = declaredFor(fromPath);
       if (!declared.has(bare)) {
-        unlisted.push({ file: fromPath, range: edge.loc, specifier: edge.specifier });
+        unlisted.push({
+          file: fromPath,
+          range: edge.loc,
+          specifier: edge.specifier,
+          manifest: 'package.json',
+        });
       } else {
         unresolved.push({ file: fromPath, range: edge.loc, specifier: edge.specifier });
       }
@@ -328,7 +332,7 @@ function toPosix(p: string): string {
 
 function bareSpecifierToPackageName(specifier: string): string | undefined {
   if (specifier.length === 0) return undefined;
-  if (specifier.startsWith('./') || specifier.startsWith('../')) return undefined;
+  if (/^\.\.?(\/|$)/.test(specifier)) return undefined;
   if (specifier.startsWith('/')) return undefined;
   const colon = specifier.indexOf(':');
   const slash = specifier.indexOf('/');
@@ -367,57 +371,8 @@ export function bareSpecifierToPyPackageName(specifier: string): string | undefi
   return normalizePackageName(leading);
 }
 
-/**
- * Phase 4c T332. Walk parents of `dirname(filePath)` up to (but not past)
- * `projectRoot`, returning the first directory containing any of the
- * canonical Python manifest filenames. Returns `null` when none is found
- * AND the path is not under `projectRoot`. When the path is under the root
- * but no manifest exists between, returns `null` so the caller falls back
- * to loading the project root.
- */
-function findNearestPyManifestDir(filePath: string, projectRoot: string): string | null {
-  const root = toPosix(projectRoot);
-  const start = toPosix(dirname(filePath));
-  if (!start.startsWith(root)) return null;
-  const candidates: readonly string[] = [
-    'pyproject.toml',
-    'setup.cfg',
-    'setup.py',
-    'requirements.txt',
-  ];
-  let cur = start;
-  while (cur.length >= root.length) {
-    for (const name of candidates) {
-      if (existsSync(join(cur, name))) {
-        return cur;
-      }
-    }
-    if (cur === root) break;
-    const parent = toPosix(dirname(cur));
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return null;
-}
-
-/**
- * Phase 4c T332. Cached wrapper around `loadPythonManifest` keyed by the
- * containing directory. The `loadPythonManifest` API is synchronous and
- * never throws — empty manifest is returned when nothing is found.
- */
-function loadPyManifestCached(
-  dir: string,
-  cachedByDir: Map<string, PythonManifest>,
-): PythonManifest {
-  const cached = cachedByDir.get(dir);
-  if (cached !== undefined) return cached;
-  const manifest = loadPythonManifest(dir, nodeFsAdapter);
-  cachedByDir.set(dir, manifest);
-  return manifest;
-}
-
 function isPythonFilePath(path: string): boolean {
-  return path.endsWith('.py');
+  return path.endsWith('.py') || path.endsWith('.pyi');
 }
 
 export function createUnresolvedImportsRule(severity: Severity): RuleHandler {
@@ -443,7 +398,6 @@ export function createUnlistedDependenciesRule(severity: Severity): RuleHandler 
   return (ctx) => {
     const out: UnlistedDependenciesIssue[] = [];
     for (const c of collectCandidates(ctx).unlisted) {
-      const manifest = isPythonFilePath(c.file) ? 'pyproject.toml' : 'package.json';
       out.push(
         Object.freeze({
           kind: UNLISTED_KIND,
@@ -451,7 +405,7 @@ export function createUnlistedDependenciesRule(severity: Severity): RuleHandler 
           file: c.file,
           range: c.range,
           specifier: c.specifier,
-          message: `unlisted-dependencies: ${c.specifier} is not declared in ${manifest}`,
+          message: `unlisted-dependencies: ${c.specifier} is not declared in ${c.manifest}`,
         }) satisfies UnlistedDependenciesIssue,
       );
     }

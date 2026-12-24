@@ -5,30 +5,10 @@
   },
   "actions": [],
   "activePlugins": [
-    "dataclasses"
+    "dataclasses",
+    "sqlmodel"
   ],
-  "issues": [
-    {
-      "className": "Hero",
-      "file": "src/models.py",
-      "kind": "unused-class-members",
-      "memberName": "__tablename__",
-      "message": "unused-class-members: Hero.__tablename__ in <root>/src/models.py has no consumers",
-      "range": {
-        "end": {
-          "byteOffset": 183,
-          "column": 38,
-          "line": 10
-        },
-        "start": {
-          "byteOffset": 27,
-          "column": 0,
-          "line": 5
-        }
-      },
-      "severity": "error"
-    }
-  ],
+  "issues": [],
   "metrics": {
     "cacheHitRate": 0,
     "diagnosticsByRule": {
@@ -41,7 +21,7 @@
       "private-type-leak": 0,
       "unlisted-dependencies": 0,
       "unresolved-imports": 0,
-      "unused-class-members": 1,
+      "unused-class-members": 0,
       "unused-deps": 0,
       "unused-dev-deps": 0,
       "unused-enum-members": 0,

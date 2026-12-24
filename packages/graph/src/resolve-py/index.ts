@@ -22,6 +22,8 @@ export { parseRelativeSpec, resolvePyRelative } from './relative.js';
 
 export { PYTHON_STDLIB_MODULES, isPythonStdlib } from './stdlib.js';
 
-export { buildSysPathRoots, resolveSysPath } from './sys-path.js';
+export { type PythonScope, declaresPythonPackage, pythonScope } from './scope.js';
+
+export { buildSysPathRoots, resolveInRoots, resolveSysPath } from './sys-path.js';
 
 export { findVirtualenv, resolveInVirtualenv } from './virtualenv.js';

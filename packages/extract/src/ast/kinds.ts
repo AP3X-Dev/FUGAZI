@@ -74,6 +74,8 @@ export interface ClassDecl {
   readonly body: readonly Statement[];
   readonly members: readonly Identifier[];
   readonly decorators: readonly Identifier[];
+  /** Names after `extends` / `implements`; absent when the class has neither. */
+  readonly bases?: readonly string[];
 }
 
 /**
@@ -287,6 +289,17 @@ export interface Program {
   readonly body: readonly Statement[];
   readonly filename: string;
   readonly language: Language;
+  readonly range: Range;
+  /** Literal `require()`, `import()` and asset-URL references, at any depth. */
+  readonly moduleReferences?: readonly ModuleReference[];
+  /** Every name the file refers to, at any depth. Sorted, unique. */
+  readonly referencedNames?: readonly string[];
+}
+
+/** A literal module reference found anywhere in the file (`parsers/references.ts`). */
+export interface ModuleReference {
+  readonly kind: 'require' | 'dynamic' | 'asset';
+  readonly source: string;
   readonly range: Range;
 }
 

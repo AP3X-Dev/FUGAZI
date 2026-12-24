@@ -81,6 +81,9 @@ export class JsonReporter extends ReporterBase {
         },
       };
     }
+    if (meta?.unmatchedEntrypoints !== undefined && meta.unmatchedEntrypoints.length > 0) {
+      baseMetrics.unmatchedEntrypoints = meta.unmatchedEntrypoints;
+    }
     const payload = {
       $schema: 'https://fugazi.dev/schemas/report-v1.json',
       version: meta?.version ?? '0.0.0',

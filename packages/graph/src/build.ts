@@ -53,8 +53,9 @@
 import type { Import } from '@fugazi/extract';
 import { type FileId, ROOT_FILE_ID, compareFileIds } from '@fugazi/types';
 import { classifyEdgeKind as defaultClassifyEdgeKind } from './edge-kinds.js';
+import { parseRelativeSpec, pythonScope } from './resolve-py/index.js';
 import type { FsAdapter, ResolverContext } from './resolve/index.js';
-import { resolve as resolveSpecifier } from './resolve/index.js';
+import { nodeFsAdapter, resolve as resolveSpecifier } from './resolve/index.js';
 import type { Edge, EdgeKind, FileNode, Graph } from './types.js';
 
 export interface BuildGraphOptions {
@@ -101,6 +102,7 @@ export function buildGraph(options: BuildGraphOptions): Graph {
   // Step 2 + 3 + 4: walk every file's imports, resolve, classify, append.
   const ctx: ResolverContext = fs !== undefined ? { ...resolverContext, fs } : resolverContext;
   const accumulated: Edge[] = [];
+  const python = createPythonLocator(files, ctx);
 
   // Phase 4f T381 — synthetic "package-init" edges for Python files.
   // Python imports run every `__init__.py` in the package chain when any
@@ -145,7 +147,7 @@ export function buildGraph(options: BuildGraphOptions): Graph {
   for (const node of files) {
     for (const importRecord of node.inventory.imports) {
       const edgeKind = classify(importRecord);
-      const targetId = resolveTargetId(importRecord, node.path, ctx, pathToFileId);
+      const targetId = resolveTargetId(importRecord, node.path, ctx, pathToFileId, python);
       accumulated.push(
         Object.freeze({
           from: node.id,
@@ -173,8 +175,10 @@ export function buildGraph(options: BuildGraphOptions): Graph {
         isPythonFilePath(node.path)
       ) {
         for (const name of importRecord.names) {
-          const subSpec = importRecord.source === '' ? name : `${importRecord.source}.${name}`;
-          const subTarget = resolveSubmoduleId(subSpec, node.path, ctx, pathToFileId);
+          // `from . import x` is `.x`: the dots already end the package part.
+          const joint = importRecord.source.endsWith('.') ? '' : '.';
+          const subSpec = `${importRecord.source}${joint}${name}`;
+          const subTarget = resolveSubmoduleId(subSpec, node.path, ctx, pathToFileId, python);
           if (subTarget === null) continue;
           // Skip when the submodule resolves to the SAME file the primary
           // edge already points at (keeps determinism — no duplicate edge
@@ -256,7 +260,8 @@ function resolveTargetId(
   fromPath: string,
   ctx: ResolverContext,
   pathToFileId: ReadonlyMap<string, FileId>,
-): { readonly id: FileId; readonly resolvable: boolean } {
+  python: PythonLocator,
+): Target {
   // Imports the visitor already flagged as non-resolvable (e.g. dynamic
   // template-literal arguments) collapse straight to the project root.
   if (!importRecord.resolvable) {
@@ -298,8 +303,71 @@ function resolveTargetId(
       }
       return { id: ROOT_FILE_ID, resolvable: false };
     case 'unresolved':
-      return { id: ROOT_FILE_ID, resolvable: false };
+      if (isPythonFilePath(fromPath)) {
+        const located = python(importRecord.source, fromPath);
+        if (located !== null) return located;
+      }
+      // `new URL('./dir/', import.meta.url)` is a path, not an import: not
+      // finding a module there says nothing about whether it exists.
+      return { id: ROOT_FILE_ID, resolvable: importRecord.kind === 'asset' };
   }
+}
+
+interface Target {
+  readonly id: FileId;
+  readonly resolvable: boolean;
+}
+
+/** Second opinion on a Python import the resolver could not place, or `null`. */
+type PythonLocator = (specifier: string, fromPath: string) => Target | null;
+
+/**
+ * Two cases need the project's file list rather than single path probes:
+ *
+ *   - Namespace packages: `import tools` where `tools/` holds Python files but
+ *     no `__init__.py`. It resolves, to no file in particular.
+ *   - Files that change `sys.path`, themselves or through a `conftest.py` above
+ *     them. Where they import from cannot be read off the source, so link the
+ *     import when exactly one project module has that dotted path, and
+ *     otherwise treat it as unknown (`resolvable`), not as missing.
+ */
+function createPythonLocator(files: readonly FileNode[], ctx: ResolverContext): PythonLocator {
+  const fs = ctx.fs ?? nodeFsAdapter;
+  const modules = files.filter((node) => isPythonFilePath(node.path));
+  const packageDirs = new Set<string>();
+  const movesPath = new Set<string>();
+  for (const node of modules) {
+    for (let dir = parentDirPosix(node.path); dir !== '' && !packageDirs.has(dir); ) {
+      packageDirs.add(dir);
+      dir = parentDirPosix(dir);
+    }
+    if (node.inventory.touchesSysPath !== true) continue;
+    movesPath.add(node.path);
+    if (node.path.endsWith('/conftest.py')) movesPath.add(parentDirPosix(node.path));
+  }
+  const underMovedPath = (path: string): boolean => {
+    for (let at = path; at !== ''; at = parentDirPosix(at)) if (movesPath.has(at)) return true;
+    return false;
+  };
+
+  return (specifier, fromPath) => {
+    const unknown: Target = { id: ROOT_FILE_ID, resolvable: true };
+    const relative = parseRelativeSpec(specifier);
+    if (relative !== null) {
+      let dir = parentDirPosix(fromPath);
+      for (let up = 1; up < relative.level; up += 1) dir = parentDirPosix(dir);
+      return packageDirs.has([dir, ...relative.parts].join('/')) ? unknown : null;
+    }
+    const path = specifier.replaceAll('.', '/');
+    const { roots } = pythonScope(fromPath, ctx, fs);
+    if (roots.some((root) => packageDirs.has(`${root}/${path}`))) return unknown;
+    if (!underMovedPath(fromPath)) return null;
+    const matches = modules.filter(
+      (node) => node.path.endsWith(`/${path}.py`) || node.path.endsWith(`/${path}/__init__.py`),
+    );
+    const [only] = matches;
+    return only !== undefined && matches.length === 1 ? { id: only.id, resolvable: true } : unknown;
+  };
 }
 
 /**
@@ -350,8 +418,13 @@ function resolveSubmoduleId(
   fromPath: string,
   ctx: ResolverContext,
   pathToFileId: ReadonlyMap<string, FileId>,
-): { readonly id: FileId; readonly resolvable: boolean } | null {
+  python: PythonLocator,
+): Target | null {
   const result = resolveSpecifier(spec, fromPath, ctx);
+  if (result.kind === 'unresolved') {
+    const located = python(spec, fromPath);
+    return located === null || located.id === ROOT_FILE_ID ? null : located;
+  }
   if (result.kind !== 'resolved') return null;
   const id = pathToFileId.get(result.target);
   if (id === undefined) return null;

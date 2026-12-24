@@ -15,12 +15,13 @@
  *   'type'       →  'type'     (declaration-level or all-specifier type-only)
  *   'dynamic'    →  'dynamic'  (`import(...)` — resolvable or constant prefix)
  *   'asset'      →  'asset'    (`new URL(literal, import.meta.url)`)
+ *   'require'    →  'require'  (literal CommonJS `require('./m')`)
  *   'reexport'   →  'static'   (re-exports flow through propagation in 3d.4;
  *                               at the graph layer they are indistinguishable
  *                               from regular static imports — see ./build.ts)
  *
- * `'side-effect'` and `'require'` are reserved EdgeKinds that the current
- * inventory pipeline does NOT yet emit:
+ * `'side-effect'` is a reserved EdgeKind that the current inventory pipeline
+ * does NOT yet emit:
  *
  *   - `'side-effect'`: surfaces when `import './m'` carries no specifiers.
  *     The current `Inventory.Import` shape does not preserve specifier-binding
@@ -31,11 +32,6 @@
  *     be reached / counted, just not specifically labeled. The classifier
  *     accepts a synthetic flag-bearing record so unit tests can assert the
  *     branch survives the switch (see `./__tests__/edge-kinds.test.ts`).
- *
- *   - `'require'`: surfaces when CommonJS `require('./m')` is recognised by
- *     a future CJS visitor pass. Out of scope for the inventory pipeline as
- *     of Phase 3c.4 — preserved as an `EdgeKind` so downstream analyses can
- *     branch on it without churn when the visitor lands.
  */
 
 import type { Import } from '@fugazi/extract';
@@ -59,6 +55,8 @@ export function classifyEdgeKind(record: Import): EdgeKind {
       return 'dynamic';
     case 'asset':
       return 'asset';
+    case 'require':
+      return 'require';
     case 'reexport':
       return 'static';
     default:

@@ -109,8 +109,8 @@ function analyzeUnusedDeps(ctx: RuleContext): DepsAnalysis | null {
   // Build the imported-package set from the graph.
   const imported = new Set<string>();
   for (const edge of ctx.graph.edges) {
+    // Resolvable or not: an installed package is imported all the same.
     if (edge.to !== ROOT_FILE_ID) continue;
-    if (edge.resolvable) continue;
     const pkg = bareSpecifierToPackageName(edge.specifier);
     if (pkg === undefined) continue;
     imported.add(pkg);
@@ -145,7 +145,7 @@ function stringRecord(v: unknown): readonly string[] {
 
 function bareSpecifierToPackageName(specifier: string): string | undefined {
   if (specifier.length === 0) return undefined;
-  if (specifier.startsWith('./') || specifier.startsWith('../')) return undefined;
+  if (/^\.\.?(\/|$)/.test(specifier)) return undefined;
   if (specifier.startsWith('/')) return undefined;
   // Has a scheme like `node:` or `https:` — bail.
   const colon = specifier.indexOf(':');

@@ -40,7 +40,7 @@ export interface FileNode {
  *   - `type`        `import type { X } from './m'` or `import { type X }`
  *                   when every specifier is type-only.
  *   - `dynamic`     `import('./m')` (resolvable or constant-prefixed).
- *   - `require`     `require('./m')` — reserved; not yet emitted by extract.
+ *   - `require`     literal CommonJS `require('./m')`.
  *   - `side-effect` `import './m'` with no specifiers — see `./edge-kinds.ts`
  *                   for the current reachability limitation.
  *   - `asset`       `new URL('./m', import.meta.url)`.

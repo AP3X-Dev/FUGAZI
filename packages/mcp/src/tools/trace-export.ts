@@ -17,7 +17,9 @@ export type TraceExportArgsT = z.infer<typeof TraceExportArgs>;
 
 export const traceExportTool: ReadOnlyTool<TraceExportArgsT, TraceResult> = defineReadOnlyTool({
   name: 'trace_export',
-  description: 'Walk the reverse-import index for a named export. Returns importing paths.',
+  description:
+    'Walk the reverse-import index for a named export. Returns importing paths; ' +
+    '`found: false` means no file declares the name.',
   schema: TraceExportArgs,
   handler: async (input): Promise<ToolResult<TraceResult>> => {
     return runWithMeta<TraceResult>(() =>

@@ -112,6 +112,17 @@ describe('verifyWasmIntegrity', () => {
     expect(resolved).toBe(VALID_PATH);
   });
 
+  it('finds a hoisted node_modules blob in a parent directory', async () => {
+    const hoisted = join(FIXTURE_DIR, 'node_modules', 'dep', 'dep.wasm');
+    await mkdir(dirname(hoisted), { recursive: true });
+    await writeFile(hoisted, VALID_WASM);
+    __setManifestForTest({
+      blobs: { oxc: { path: 'node_modules/dep/dep.wasm', sha256: VALID_HASH } },
+    });
+    const packageRoot = join(FIXTURE_DIR, 'packages', 'extract');
+    expect(await verifyWasmIntegrity('oxc', packageRoot)).toBe(hoisted);
+  });
+
   it('throws FugaziParseError(WASM_INTEGRITY) with verbatim message on tampered hash', async () => {
     // Manifest pins the hash of TAMPERED_WASM, but the blob on disk at
     // valid.wasm is VALID_WASM — so the "got" hash is VALID_HASH and the

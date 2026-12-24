@@ -188,6 +188,24 @@ describe('parser-oxc adapter — language fixtures (T050: ≥18 fixtures across 
     expect(r.program?.body.length).toBe(1);
   });
 
+  it('accepts the top-level return of a CommonJS file', async () => {
+    const r = await parse("if (require.main !== module) return;\nrequire('./a');", {
+      filename: 'a.js',
+      lang: 'js',
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.program?.body.length).toBe(2);
+  });
+
+  it('parses JSX in a plain .js file', async () => {
+    const r = await parse('export const X = () => <div>hi</div>;', {
+      filename: 'a.js',
+      lang: 'js',
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.program?.body.length).toBe(1);
+  });
+
   it('JSX: ECMAScript with JSX parses', async () => {
     const r = await parse('const X = <div>hi</div>;', { filename: 'a.jsx', lang: 'jsx' });
     expect(r.errors).toEqual([]);

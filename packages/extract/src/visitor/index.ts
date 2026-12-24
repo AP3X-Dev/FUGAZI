@@ -124,11 +124,22 @@ export function buildInventory(program: Program, options?: BuildOptions): Invent
     },
   });
 
+  // References the narrow AST cannot reach (nested `require`, `import()`, …).
+  // The walk above already recorded some of them from the same position.
+  for (const ref of program.moduleReferences ?? []) {
+    const offset = ref.range.start.byteOffset;
+    if (imports.some((i) => i.range.start.byteOffset === offset && i.source === ref.source)) {
+      continue;
+    }
+    imports.push({ ...ref, resolvable: true });
+  }
+
   return Object.freeze({
     lang: 'ts',
     declarations: Object.freeze(sortBy(declarations)),
     imports: Object.freeze(sortBy(imports)),
     usages: Object.freeze(sortBy(usages)),
+    ...(program.referencedNames !== undefined ? { referencedNames: program.referencedNames } : {}),
   }) satisfies Inventory;
 }
 

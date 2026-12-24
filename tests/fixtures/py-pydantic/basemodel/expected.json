@@ -5,7 +5,8 @@
   },
   "actions": [],
   "activePlugins": [
-    "dataclasses"
+    "dataclasses",
+    "pydantic"
   ],
   "issues": [
     {

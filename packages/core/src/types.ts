@@ -207,6 +207,12 @@ export interface AnalysisMetrics {
    * reference; consumers may surface a hint to declare entry points.
    */
   readonly entryPointsResolved: number;
+  /**
+   * `config.entrypoints` that name no project file: a typo, a moved file, an
+   * excluded path. Reachability results lean on the rest, so consumers should
+   * say so.
+   */
+  readonly unmatchedEntrypoints: readonly string[];
   readonly filesByLang: FilesByLang;
   readonly parseErrors: ParseErrorSummary;
 }

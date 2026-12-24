@@ -34,6 +34,8 @@ export interface ReporterMeta {
   readonly schemaUrl?: string;
   readonly determinismHash?: string;
   readonly filesByLang?: { readonly ts: number; readonly py: number };
+  /** Declared entry points that name no project file. Omitted when all do. */
+  readonly unmatchedEntrypoints?: readonly string[];
   readonly parseErrors?: {
     readonly total: number;
     readonly byLang: { readonly ts: number; readonly py: number };

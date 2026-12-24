@@ -106,9 +106,42 @@ export interface PyParseResult {
  */
 export async function parsePythonAst(source: string, filename: string): Promise<PyParseResult> {
   const ts = await parsePython(source, filename);
-  const program = classifyProgram(ts.rootNode, filename);
+  const program: PyProgram = {
+    ...classifyProgram(ts.rootNode, filename),
+    referencedNames: collectReferencedNames(ts.rootNode),
+    ...(/\bsys\.path\b/.test(source) ? { touchesSysPath: true } : {}),
+  };
   const errors: ParseError[] = ts.errors.map((e) => translateError(e, filename, source));
   return { program, errors };
+}
+
+/** Nodes that define a name, and the field holding it. */
+const DEFINITION_FIELDS: Readonly<Record<string, string>> = {
+  function_definition: 'name',
+  class_definition: 'name',
+  keyword_argument: 'name',
+  assignment: 'left',
+};
+
+/**
+ * Collect every name the file refers to, from the whole syntax tree: the narrow
+ * AST drops `assert`, `del`, subscript targets and other forms, and with them
+ * the names they use. Strings that look like a name count as well, for
+ * `getattr(x, 'run')` and test patches. Names being defined do not count.
+ */
+function collectReferencedNames(root: Parser.SyntaxNode): readonly string[] {
+  const definedAt = new Set<number>();
+  for (const node of root.descendantsOfType(Object.keys(DEFINITION_FIELDS))) {
+    const name = node.childForFieldName(DEFINITION_FIELDS[node.type] ?? '');
+    if (name?.type === 'identifier') definedAt.add(name.startIndex);
+  }
+  const names = new Set<string>();
+  for (const node of root.descendantsOfType(['identifier', 'string_content'])) {
+    if (definedAt.has(node.startIndex)) continue;
+    const text = node.text;
+    if (node.type === 'identifier' || /^[A-Za-z_]\w*$/.test(text)) names.add(text);
+  }
+  return Object.freeze([...names].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)));
 }
 
 // --------------------------------------------------------------------------

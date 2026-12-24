@@ -100,7 +100,7 @@ export interface Declaration {
   readonly fieldMembers?: readonly string[];
 }
 
-export type ImportKind = 'static' | 'dynamic' | 'reexport' | 'asset' | 'type';
+export type ImportKind = 'static' | 'dynamic' | 'reexport' | 'asset' | 'type' | 'require';
 
 export interface Import {
   readonly kind: ImportKind;
@@ -145,4 +145,16 @@ export interface Inventory {
   readonly declarations: readonly Declaration[];
   readonly imports: readonly Import[];
   readonly usages: readonly Usage[];
+  /**
+   * Every name the file refers to at any depth: identifiers, member names, and
+   * string literals that look like a name (`getattr(x, 'run')`, `obj['run']`).
+   * Broader than `usages`; for rules that must not call a name unused while it
+   * is mentioned somewhere. Sorted, unique.
+   */
+  readonly referencedNames?: readonly string[];
+  /**
+   * Python-only. `true` when the file touches `sys.path`, so its absolute
+   * imports may resolve from directories the resolver cannot know about.
+   */
+  readonly touchesSysPath?: boolean;
 }

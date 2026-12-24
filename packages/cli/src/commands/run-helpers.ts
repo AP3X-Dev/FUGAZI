@@ -19,10 +19,11 @@ import {
   type AnalysisMode,
   type Reporter,
   type ReporterFormat,
+  type RunAnalysisResult,
   runAnalysis,
   selectReporter,
 } from '@fugazi/core';
-import type { RuleId, Severity } from '@fugazi/types';
+import { FugaziParseError, type RuleId, type Severity } from '@fugazi/types';
 
 /** Hard-coded driver version (matches @fugazi/core CORE_VERSION until 3i). */
 const CLI_VERSION = '0.0.0';
@@ -117,14 +118,22 @@ export async function runAndReport(opts: RunOptions): Promise<number> {
     projectRoot: opts.projectRoot,
   });
 
-  const result = await runAnalysis({
-    kind: opts.mode,
-    config: cfg,
-    projectRoot: opts.projectRoot,
-    onProgress: (event) => {
-      if (!opts.quiet) reporter.emitProgress(event);
-    },
-  });
+  let result: RunAnalysisResult;
+  try {
+    result = await runAnalysis({
+      kind: opts.mode,
+      config: cfg,
+      projectRoot: opts.projectRoot,
+      onProgress: (event) => {
+        if (!opts.quiet) reporter.emitProgress(event);
+      },
+    });
+  } catch (error) {
+    // A broken install, not a finding: keep it off stdout and out of exit 1.
+    if (!(error instanceof FugaziParseError)) throw error;
+    opts.stderr.write(`fugazi: ${error.message}\n`);
+    return 2;
+  }
 
   for (const issue of result.issues) {
     reporter.emit(issue);
@@ -134,7 +143,9 @@ export async function runAndReport(opts: RunOptions): Promise<number> {
   // metrics so the JSON serializer can surface `metrics.filesByLang` and
   // `metrics.parseErrors`. Other reporters ignore the patch (no behaviour
   // change for human / sarif / compact / markdown).
+  const { unmatchedEntrypoints } = result.metrics;
   reporter.updateMeta({
+    unmatchedEntrypoints,
     filesByLang: {
       ts: result.metrics.filesByLang.ts,
       py: result.metrics.filesByLang.py,
@@ -154,6 +165,13 @@ export async function runAndReport(opts: RunOptions): Promise<number> {
     if (!payload.endsWith('\n')) opts.stdout.write('\n');
   } else {
     opts.stdout.write(payload);
+  }
+
+  // A broken config, so said under --quiet too.
+  if (unmatchedEntrypoints.length > 0) {
+    opts.stderr.write(
+      `fugazi: these "entrypoints" in .fugazirc.json match no file: ${unmatchedEntrypoints.join(', ')}\n`,
+    );
   }
 
   // Zero-config hint: when no entry points could be resolved, the reachability

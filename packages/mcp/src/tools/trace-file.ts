@@ -18,7 +18,8 @@ export type TraceFileArgsT = z.infer<typeof TraceFileArgs>;
 export const traceFileTool: ReadOnlyTool<TraceFileArgsT, TraceResult> = defineReadOnlyTool({
   name: 'trace_file',
   description:
-    'Walk the reverse-import index from a target file. Returns reachable importer paths.',
+    'Walk the reverse-import index from a target file. Returns reachable importer paths; ' +
+    '`found: false` means the file is not part of the project.',
   schema: TraceFileArgs,
   handler: async (input): Promise<ToolResult<TraceResult>> => {
     return runWithMeta<TraceResult>(() =>

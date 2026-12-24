@@ -66,6 +66,22 @@ describe('zero-config entry-point hint', () => {
     });
   });
 
+  it('names configured entry points that match no file, --quiet or not', async () => {
+    const config = { '.fugazirc.json': '{"entrypoints":["src/a.ts","src/gone.ts"]}' };
+    await withTempProject({ ...FIXTURE, ...config }, async (root) => {
+      const ctx = makeContext();
+      const cwd = process.cwd();
+      process.chdir(root);
+      try {
+        await runCli(['unused-files', '--quiet', '--format', 'json'], ctx);
+        expect(ctx.getStderr()).toContain('match no file: src/gone.ts\n');
+        expect(JSON.parse(ctx.getStdout()).metrics.unmatchedEntrypoints).toEqual(['src/gone.ts']);
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+  });
+
   it('stays silent under --quiet', async () => {
     await withTempProject(FIXTURE, async (root) => {
       const ctx = makeContext();

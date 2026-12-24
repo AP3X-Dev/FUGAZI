@@ -47,6 +47,7 @@ export function handleClass(node: ClassDecl, parent: ASTNode | null, out: Declar
     exported: parent !== null && parent.kind === 'ExportDecl',
     range: node.range,
     members,
+    ...(node.bases !== undefined ? { bases: node.bases } : {}),
   });
 }
 

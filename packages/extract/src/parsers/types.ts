@@ -24,7 +24,7 @@ import type { Position } from '@fugazi/types';
  * 'js', `.jsx` -> 'jsx'. Each maps to a distinct parser configuration:
  *   - 'ts'  : TypeScript without JSX
  *   - 'tsx' : TypeScript with JSX
- *   - 'js'  : Plain ECMAScript without JSX
+ *   - 'js'  : ECMAScript; JSX is accepted, as many projects use it in `.js`
  *   - 'jsx' : ECMAScript with JSX
  */
 export type Language = 'ts' | 'tsx' | 'js' | 'jsx';

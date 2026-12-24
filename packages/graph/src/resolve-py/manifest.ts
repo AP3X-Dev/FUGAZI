@@ -24,6 +24,9 @@
  * collapsed to single `-`. So `Django-REST-Framework`, `django_rest_framework`, and
  * `django.rest.framework` all canonicalize to `django-rest-framework`.
  *
+ * Projects often keep packaging metadata in 1-3 and what they install in 4, so
+ * requirements files next to a winning manifest are added to it.
+ *
  * Contract:
  *   - Synchronous, never throws on parse failure (returns the empty manifest with
  *     `source: 'none'`). The caller decides what to do with an empty manifest.
@@ -408,42 +411,22 @@ function parseRequirementsTxt(text: string): Set<string> {
 }
 
 /**
- * Read manifest at `projectRoot`. Walk files in the documented precedence
- * order; first file that yields any names wins.
- *
- * @param projectRoot Absolute POSIX path to the project root.
- * @param fs          Filesystem adapter.
+ * Read `requirements.txt` (runtime) and a small fixed list of dev-flavored
+ * variants. We do NOT enumerate the directory (no determinism risk) — just
+ * probe the canonical filenames.
  */
-export function loadPythonManifest(projectRoot: string, fs: FsAdapter): PythonManifest {
-  // 1. pyproject.toml
-  const pyproject = tryReadPyproject(joinPosix(projectRoot, 'pyproject.toml'), fs);
-  if (pyproject !== null) {
-    return finalize(pyproject.runtime, pyproject.dev, pyproject.optional, 'pyproject');
-  }
-
-  // 2. setup.cfg
-  const setupCfg = tryReadSetupCfg(joinPosix(projectRoot, 'setup.cfg'), fs);
-  if (setupCfg !== null) {
-    return finalize(setupCfg.runtime, setupCfg.dev, new Set<string>(), 'setup-cfg');
-  }
-
-  // 3. setup.py
-  const setupPy = tryReadSetupPy(joinPosix(projectRoot, 'setup.py'), fs);
-  if (setupPy !== null) {
-    return finalize(setupPy.runtime, new Set<string>(), new Set<string>(), 'setup-py');
-  }
-
-  // 4. requirements*.txt — read both `requirements.txt` (runtime) and a small
-  //    fixed list of dev-flavored variants. We do NOT enumerate the directory
-  //    (no determinism risk) — just probe the canonical filenames.
-  const runtimeSet = new Set<string>();
-  const devSet = new Set<string>();
+function readRequirements(
+  projectRoot: string,
+  fs: FsAdapter,
+): { runtime: Set<string>; dev: Set<string> } {
+  const runtime = new Set<string>();
+  const dev = new Set<string>();
 
   const runtimeFile = joinPosix(projectRoot, 'requirements.txt');
   if (fs.existsSync(runtimeFile) && !fs.isDirectorySync(runtimeFile)) {
     try {
       for (const name of parseRequirementsTxt(fs.readFileSync(runtimeFile, 'utf8'))) {
-        runtimeSet.add(name);
+        runtime.add(name);
       }
     } catch {
       // best-effort
@@ -461,7 +444,7 @@ export function loadPythonManifest(projectRoot: string, fs: FsAdapter): PythonMa
     if (fs.existsSync(path) && !fs.isDirectorySync(path)) {
       try {
         for (const pkg of parseRequirementsTxt(fs.readFileSync(path, 'utf8'))) {
-          devSet.add(pkg);
+          dev.add(pkg);
         }
       } catch {
         // best-effort
@@ -469,8 +452,57 @@ export function loadPythonManifest(projectRoot: string, fs: FsAdapter): PythonMa
     }
   }
 
-  if (runtimeSet.size > 0 || devSet.size > 0) {
-    return finalize(runtimeSet, devSet, new Set<string>(), 'requirements');
+  return { runtime, dev };
+}
+
+/**
+ * Read manifest at `projectRoot`. Walk files in the documented precedence
+ * order; first file that yields any names wins, requirements files add to it.
+ *
+ * @param projectRoot Absolute POSIX path to the project root.
+ * @param fs          Filesystem adapter.
+ */
+export function loadPythonManifest(projectRoot: string, fs: FsAdapter): PythonManifest {
+  const requirements = readRequirements(projectRoot, fs);
+  const withRequirements = (runtime: Set<string>, dev: Set<string>): [Set<string>, Set<string>] => [
+    new Set([...runtime, ...requirements.runtime]),
+    new Set([...dev, ...requirements.dev]),
+  ];
+
+  // 1. pyproject.toml
+  const pyproject = tryReadPyproject(joinPosix(projectRoot, 'pyproject.toml'), fs);
+  if (pyproject !== null) {
+    return finalize(
+      ...withRequirements(pyproject.runtime, pyproject.dev),
+      pyproject.optional,
+      'pyproject',
+    );
+  }
+
+  // 2. setup.cfg
+  const setupCfg = tryReadSetupCfg(joinPosix(projectRoot, 'setup.cfg'), fs);
+  if (setupCfg !== null) {
+    return finalize(
+      ...withRequirements(setupCfg.runtime, setupCfg.dev),
+      new Set<string>(),
+      'setup-cfg',
+    );
+  }
+
+  // 3. setup.py
+  const setupPy = tryReadSetupPy(joinPosix(projectRoot, 'setup.py'), fs);
+  if (setupPy !== null) {
+    return finalize(
+      ...withRequirements(setupPy.runtime, new Set<string>()),
+      new Set<string>(),
+      'setup-py',
+    );
+  }
+
+  // 4. requirements*.txt
+  const { runtime, dev } = requirements;
+  if (runtime.size > 0 || dev.size > 0) {
+    return finalize(runtime, dev, new Set<string>(), 'requirements');
   }
 
   return EMPTY_PYTHON_MANIFEST;
