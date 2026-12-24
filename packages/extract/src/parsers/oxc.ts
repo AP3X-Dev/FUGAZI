@@ -57,6 +57,7 @@ import type {
   WhileStatement,
 } from '../ast/kinds.js';
 import { loadWasmModule } from '../wasm/load.js';
+import { collectReferences } from './references.js';
 import type { Language, ParseError, ParseOptions, ParseResult } from './types.js';
 
 export type { ParseError, ParseOptions, ParseResult } from './types.js';
@@ -454,7 +455,33 @@ function classifyClassDecl(node: SwcNode, range: Range, ctx: SpanContext): Class
   // in our union, but the visitor walks `members` for name-usage, so `body`
   // is intentionally empty.
   const body: readonly Statement[] = [];
-  return { kind: 'ClassDecl', range, name, body, members, decorators };
+  const bases = classBaseNames(node);
+  return {
+    kind: 'ClassDecl',
+    range,
+    name,
+    body,
+    members,
+    decorators,
+    ...(bases.length > 0 ? { bases } : {}),
+  };
+}
+
+/**
+ * Names after `extends` and `implements`. A base that has no simple name (a
+ * mixin call, say) is recorded as `''` so consumers know there is one.
+ */
+function classBaseNames(node: SwcNode): readonly string[] {
+  const { superClass, implements: interfaces } = node as {
+    readonly superClass?: SwcNode | null;
+    readonly implements?: readonly SwcNode[];
+  };
+  const bases = [superClass, ...(interfaces ?? []).map((i) => i.expression)];
+  return bases.flatMap((base) => {
+    if (base === null || base === undefined) return [];
+    const named = base.type === 'MemberExpression' ? base.property : base;
+    return [named?.type === 'Identifier' ? nameValueOf(named.value) : ''];
+  });
 }
 
 function classifyVariableDecl(node: SwcNode, range: Range, ctx: SpanContext): VariableDecl {
@@ -823,6 +850,7 @@ export async function parse(source: string, opts: ParseOptions): Promise<ParseRe
     base: mod.span.start,
   };
   const body = mod.body.map((n) => classifyStatement(n, ctx));
+  const references = collectReferences(mod.body, (span) => rangeOfSpan(span, ctx));
   const program: Program = {
     kind: 'Program',
     body,
@@ -832,6 +860,8 @@ export async function parse(source: string, opts: ParseOptions): Promise<ParseRe
       start: positionAt(stripped, lineOffsets, 0),
       end: positionAt(stripped, lineOffsets, mod.span.end - mod.span.start),
     },
+    moduleReferences: references.imports,
+    referencedNames: references.names,
   };
   return { program, errors: [] };
 }

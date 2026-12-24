@@ -638,6 +638,10 @@ export interface PyProgram {
   readonly body: readonly PyStatement[];
   readonly filename: string;
   readonly range: Range;
+  /** Every name the file refers to, at any depth. Sorted, unique. */
+  readonly referencedNames?: readonly string[];
+  /** `true` when the file mentions `sys.path`. */
+  readonly touchesSysPath?: boolean;
 }
 
 // --------------------------------------------------------------------------

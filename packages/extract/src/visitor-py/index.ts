@@ -144,6 +144,8 @@ export function buildPyInventory(
     declarations: Object.freeze(sortBy(declarations)),
     imports: Object.freeze(sortBy(imports)),
     usages: Object.freeze(sortBy(usages)),
+    ...(program.referencedNames !== undefined ? { referencedNames: program.referencedNames } : {}),
+    ...(program.touchesSysPath === true ? { touchesSysPath: true } : {}),
   }) satisfies Inventory;
 }
 
